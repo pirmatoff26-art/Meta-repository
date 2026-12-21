@@ -1,0 +1,38 @@
+Промпты для пресета SpriteAnim (MiniMax H3). Пишутся по-английски, в поле prompt узла MiniMaxH3ImageToVideo.
+Каждый собирается так: ДЕЙСТВИЕ + ВНЕШНОСТЬ персонажа + ОБЩИЙ ХВОСТ. Внешность — 1–2 фразы о том, что видно на картинке
+(одежда, цвета, предметы): модель тогда меньше «перерисовывает» персонажа.
+
+---------------------------------------------------------------------
+ОБЩИЙ ХВОСТ (добавлять в конец любого промпта)
+---------------------------------------------------------------------
+The character stays at exactly the same position and scale; only the limbs, head and body parts move, the body does not travel across the frame. The camera is locked off, with fixed framing and the entire body visible. Preserve the exact original face, eyes, clothing, body proportions, colors and hand-drawn 2D style of the input image. The background remains a flat, uniform solid magenta. Smooth, fluid, continuous motion at an even tempo. Crisp outlines and clear separate limbs, with no motion blur. No camera movement, zoom, rotation, character turning, sliding across the frame, extra limbs, extra fingers, morphing, text or new objects.
+
+---------------------------------------------------------------------
+ХОДЬБА (пресет Walk_512)
+---------------------------------------------------------------------
+A 2D cartoon character performs a steady walking cycle in place, facing screen-left throughout, as if on a treadmill: the foot on the ground stays planted and slides smoothly backward under the body at a constant speed while the other leg swings forward with a bent knee, then they switch. The arms swing gently in time with the steps and the head bobs slightly with each step. The character completes several even steps and returns to the starting pose.
+
+Тяжёлый персонаж — замените первую фразу на «performs a slow, heavy stomping walk cycle in place», добавьте «Each heavy foot lifts slowly and lands with a heavy stomp».
+
+---------------------------------------------------------------------
+БЕГ (пресет Walk_512)
+---------------------------------------------------------------------
+A 2D cartoon character runs in place with a fast, light jog, facing screen-left throughout, as if on a treadmill: the foot on the ground stays planted and slides smoothly backward under the body at a constant fast speed while the other leg swings far forward with a bent knee, then they switch. The arms pump in time with the strides and the head bobs with each stride. The character completes several even running cycles and returns to the starting pose.
+
+---------------------------------------------------------------------
+АТАКА (пресет Attack_640x512)
+---------------------------------------------------------------------
+A 2D cartoon character, seen from the side, stands firmly in place facing screen-left and attacks something right in front of it: it lunges its upper body forward and slashes both hands forward toward screen-left in a fast clawing strike, then pulls back to the starting pose. Its hands never rise above its head. It never turns toward the viewer and always stays in the same left-facing view. Each strike is fast and snappy, lasting well under a second. Between strikes it returns exactly to the original starting pose and holds it still for a moment. It performs three separate identical strikes, evenly spaced in time. The skin and clothes keep their original colors with no pink or magenta tint. The feet stay planted on the same spot during the attack.
+
+Вместо «lunges ... clawing strike» подставляйте своё действие: «throws a heavy straight punch forward at chest height»,
+«rears its head back and lunges forward with a quick bite», «leans back, then jerks its head forward and spits a small glob of slime».
+
+---------------------------------------------------------------------
+ЧТО МЫ ВЫЯСНИЛИ НА ПРАКТИКЕ
+---------------------------------------------------------------------
+- Удары вперёд в профиль получаются хорошо. Подъём рук над головой модель не держит: персонаж разворачивается к зрителю,
+  появляется лишняя рука или руки уходят за кадр.
+- Если персонаж в ходьбе разворачивается боком или спиной, добавьте: «keeping exactly the same view as in the input image,
+  with its face always clearly visible in every frame; the body never rotates».
+- В ролике атаки обычно лучший первый удар: к третьему цвета иногда «плывут».
+- Если результат не нравится, сначала меняйте только seed (узел RandomNoise), потом промпт.
