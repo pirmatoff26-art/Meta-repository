@@ -19,8 +19,8 @@ from app.bridge import Lab
 from app.dialogue import Dialogue
 from app.capture import Capture,microphones
 from app.windows import Selector,MouseHook,CtrlSpace,context,u
-from app.wake import WakeInput,split_name,mode_command,after_start
-from app.codex import Codex,Chats,ChatError
+from app.wake import WakeInput,split_name,detect_control,mode_command
+from app.codex import Codex,Chats,ChatError,chat_request
 from app.speaker import Speaker
 from app.enroll import Enrollment
 from app.ui import STYLE,Panel,Indicator,icon
@@ -104,7 +104,7 @@ class Assistant(QObject):
         self.panel.briefs.toggled.connect(self.toggle_briefs)
         self.destinations.connect(self.update_chats)
         self.summary.connect(self.say_summary)
-        self.panel.end_session.clicked.connect(self.end_conversation)
+        self.panel.end_session.clicked.connect(self.toggle_conversation)
         self.session_change.connect(self.mode_action)
         self.rejected.connect(self.ignore_turn)
         self.menu.addAction('Остановить ответ', self.cancel)
@@ -265,7 +265,9 @@ class Assistant(QObject):
         p.owner.setText('Только мой голос' if self.owner.ready else 'Настрой голос для диалога')
         p.enroll.setText('Обновить голос' if self.owner.ready else 'Настроить мой голос')
         self.forget_action.setEnabled(self.owner.ready or self.owner.invalid)
-        p.end_session.setVisible(on)
+        p.end_session.setText('Стоп' if on else 'Включить диалог')
+        p.end_session.setEnabled(on or bool(self.wake and self.wake.online and self.owner.ready))
+        p.end_session.setToolTip('Говори без имени до команды «Джарвис, стоп»' if not on else 'Завершить разговор')
         self.end_action.setEnabled(on)
         p.heading.setText('Диалог включён' if on else 'Разовый режим' if self.wake_requested else 'Нажми и говори')
         if on:
@@ -313,6 +315,14 @@ class Assistant(QObject):
             self.set_conversation(False)
             self.finish(self.id,'Диалог завершён. Жду «Джарвис».')
 
+    def toggle_conversation(self):
+        if self.conversation:
+            self.end_conversation()
+        elif not self.enrolling:
+            token=self.begin()
+            self.t0=time.monotonic()
+            self.mode_action(token,'start','')
+
     @Slot(int,str,str)
     def mode_action(self,token,action,tail):
         if token!=self.id or self.closed:
@@ -355,6 +365,7 @@ class Assistant(QObject):
     @Slot(int)
     def ignore_turn(self,token):
         if self.id==token:
+            event('voice profile mismatch')
             self.reset()
             if self.panel.isVisible():
                 self.panel.light.setText('Голос не совпал с профилем. Скажи фразу ещё раз.')
@@ -411,6 +422,10 @@ class Assistant(QObject):
             self.hider.start(6000)
         elif stage=='interrupt' and self.conversation and sender.generation==info[0]:
             task(self.interrupt,self.id,info[1])
+        elif stage=='unmatched' and self.conversation and sender.generation==info and not self.active:
+            event('dialogue voice profile mismatch')
+            self.panel.light.setText('Диалог включён  ·  Голос не совпал с профилем')
+            QTimer.singleShot(2300,self.indicate)
         elif stage=='turn' and self.conversation and sender.generation==info[0] and not self.file and not self.source:
             extra=self.last_query if self.active and not self.chats.current else ''
             self.begin(woken=True)
@@ -422,12 +437,13 @@ class Assistant(QObject):
             self.begin(woken=True)
             self.wake_turn=True
             self.hud.display('Слушаю','Говори, я на связи',meter=True)
+            task(self.preload_recognizer)
             task(self.preload_voice)
         elif stage=='end' and info[0]==sender.generation and self.wake_turn:
             self.wake_turn=False
             self.t0=time.monotonic()
             self.hud.display('Распознаю','Секунду…')
-            self.run(self.id,info[1],16000,'',True)
+            self.run(self.id,info[1],16000,'',True,info[2])
 
     def open(self):
         self.panel.showNormal()
@@ -538,6 +554,10 @@ class Assistant(QObject):
         with suppress(Exception):
             self.speech.warm()
 
+    def preload_recognizer(self):
+        with suppress(Exception):
+            self.recognizer.warm()
+
     def up(self,src):
         if self.source!=src or not self.listening:
             return
@@ -568,11 +588,11 @@ class Assistant(QObject):
             self.t0=time.monotonic()
             self.run(token,None,0,line)
 
-    def run(self,token,x,rate,text,woken=False):
+    def run(self,token,x,rate,text,woken=False,hint=''):
         self.tasks=[th for th in self.tasks if th.is_alive()]
-        self.tasks.append(task(self.process,token,x,rate,text,self.ctx,self.snap,self.voice,self.mode,self.t0,woken,self.conversation))
+        self.tasks.append(task(self.process,token,x,rate,text,self.ctx,self.snap,self.voice,self.mode,self.t0,woken,self.conversation,hint))
 
-    def process(self,token,x,rate,text,ctx,snap,voice,mode,t0,woken,session):
+    def process(self,token,x,rate,text,ctx,snap,voice,mode,t0,woken,session,hint=''):
         def valid():
             return not self.closed and token==self.id
         stage='Распознавание'
@@ -589,16 +609,15 @@ class Assistant(QObject):
                     text=self.recognizer.decode(x,rate)
                 if not valid():
                     return
-                action=mode_command(text)
-                if session and not action and mode_command('Джарвис '+text)=='normal':
-                    action='normal'
+                action,tail=detect_control(text,hint,session)
                 if action:
+                    event('control '+action+(' recovered' if not mode_command(text) else '')+(' with request' if tail else ''))
                     if action in ('start','briefs') and x is None:
                         self.error.emit(token,'Для запуска диалога произнеси «Джарвис, включайся».')
                     elif action in ('start','briefs') and not woken and not session and self.owner.ready and not self.owner.accepts(x,rate):
                         self.rejected.emit(token)
                     else:
-                        self.session_change.emit(token,action,after_start(text) if action in ('start','briefs') else '')
+                        self.session_change.emit(token,action,tail)
                     return
                 command=split_name(text)
                 if woken and not session and command is None:
@@ -606,6 +625,10 @@ class Assistant(QObject):
                     self.error.emit(token,'Не разобрал обращение. Повтори «Джарвис» или зажми Ctrl + Пробел.')
                     return
                 if command is not None:
+                    if not command and woken and not session:
+                        event('name only')
+                        self.play.emit(token,text,'Слышу имя. Скажи «Джарвис, включайся» для диалога.','',0.)
+                        return
                     text=command or 'Ты на связи?'
                 if woken and not session:
                     event('wake phrase confirmed')
@@ -614,13 +637,14 @@ class Assistant(QObject):
                 if not text:
                     self.error.emit(token,'Не расслышал. Проверь микрофон и повтори фразу.')
                     return
-                if self.fragment and session:
+                switching=chat_request(text) is not None
+                if self.fragment and session and not switching:
                     history=self.dialogue.windows.get('conversation',([],0))[0]
                     if len(history)>=2 and history[-2]['content']==self.fragment:
                         del history[-2:]
                     text=self.fragment+' '+text
                     self.fragment=''
-                self.last_query=text
+                self.last_query='' if switching else text
                 stage='Диалог'
                 self.display.emit(token,'Думаю','',text)
                 self.dialogue.voice=voice
@@ -632,7 +656,9 @@ class Assistant(QObject):
                     return
                 previous=self.chats.current
                 reply=self.chats.handle(text,valid)
-                if previous!=self.chats.current:
+                if switching:
+                    event('chat selection '+('ok' if reply and reply.text.startswith('Выбран чат') else 'unresolved'))
+                if previous!=self.chats.current or switching:
                     self.destinations.emit()
                 if reply is None:
                     reply=self.dialogue.turn(text,ctx,snap,mode,valid,session=session)

@@ -3,8 +3,8 @@ from unittest.mock import Mock,patch
 from tempfile import TemporaryDirectory
 import numpy as np
 from pathlib import Path
-from app.wake import mode_command,after_start,ConversationTurn
-from app.codex import Chats,brief,ChatError
+from app.wake import mode_command,after_start,ConversationTurn,detect_control
+from app.codex import Chats,brief,ChatError,chat_request
 from app.dialogue import Dialogue
 from app.speaker import Speaker
 
@@ -27,6 +27,21 @@ class ModeTests(TestCase):
         self.assertEqual(mode_command('Джарвис верни диалог'),'normal')
         self.assertFalse(mode_command('Джарвис, краткая сводка'))
         self.assertFalse(mode_command('А потом Джарвис, стоп'))
+
+    def test_spoken_start_and_second_recognition(self):
+        for phrase in ('Джервис, ну включайся.', 'Джарвис, давай включайся!',
+                       'Джарвис, включайся, пожалуйста.', 'Jarvis, в ключайся',
+                       'Джарвис, включайся-ка', 'Джарвис, включи режим диалога'):
+            self.assertEqual(detect_control(phrase),('start',''),phrase)
+        hint='джарвис включайся'
+        self.assertEqual(detect_control('Джарвис',hint),('start',''))
+        self.assertEqual(detect_control('Включайся!',hint),('start',''))
+        self.assertEqual(detect_control('Включайся!'),('',''))
+        self.assertEqual(detect_control('Джарвис, не включайся',hint),('',''))
+        self.assertEqual(detect_control('Джарвис, отключайся',hint),('stop',''))
+        self.assertEqual(detect_control('Джарвис, который час?',hint),('',''))
+        self.assertEqual(detect_control('Джарвис, включи свет',hint),('',''))
+        self.assertEqual(detect_control('Джарвис, включайся и краткие сводки'),('briefs',''))
 
     def test_context_survives_change_of_window_and_voice(self):
         bot=Dialogue(Mock(),Mock(),'Вадим')
@@ -89,6 +104,37 @@ class BridgeTests(TestCase):
         self.chats.handle('Выбери чат анимации',lambda:True)
         self.assertFalse(self.chats.current)
         self.api.deliver.assert_not_called()
+
+    def test_switch_by_spoken_title(self):
+        self.chats.items.extend([dict(id='maps',name='Проект 3 — карты, баланс и тесты',folder='Game'),
+                                 dict(id='energy',name='Энергия на карте',folder='Game')])
+        for text in ('перейти в чат-карты баланс теста','перейди в чат Карты баланс тест',
+                     'Перейти в счёт карты баланс теста.', 'Перейдёт в чат карты баланс и тесты',
+                     'Переключись на чат карты, баланс и тесты', 'Давай перейдём в чат Карты баланс тест.',
+                     'Переходи в чат «Карты, баланс-тест»'):
+            self.chats.select('a')
+            self.chats.handle(text,lambda:True)
+            self.assertEqual(self.chats.current,'maps',text)
+        action,tail=detect_control('Джервис, включайся и перейди в чат карта баланс-тест.')
+        self.assertEqual(action,'start')
+        self.chats.select('')
+        self.chats.handle(tail,lambda:True)
+        self.assertEqual(self.chats.current,'maps')
+        self.api.deliver.assert_not_called()
+        self.chats.handle('Какой последний результат?',lambda:True)
+        self.api.deliver.assert_called_once_with('maps','Какой последний результат?')
+
+    def test_never_forward_unresolved_selection(self):
+        self.chats.items.extend([dict(id='x',name='Один — карты, баланс и тесты',folder='Game'),
+                                 dict(id='y',name='Два — карты баланс тест',folder='Game')])
+        self.chats.select('a')
+        for text in ('перейти в чат карты баланс теста','перейди в чат', 'перейти в чат неизвестный',
+                     'перейти в счет карты', 'перейти в чат карты баланс тесты'):
+            self.assertIsNotNone(self.chats.handle(text,lambda:True))
+            self.assertEqual(self.chats.current,'a')
+        self.api.deliver.assert_not_called()
+        for text in ('Как перейти в чат?', 'Покажи баланс карты','Какой чат выбран?','Как проверить счет карты?'):
+            self.assertIsNone(chat_request(text))
 
     def test_summaries(self):
         self.api.latest.return_value=('1','Движение исправлено. Проверены кадры.')

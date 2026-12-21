@@ -22,8 +22,20 @@ def split_name(text):
     return text[match.end():].strip()
 
 
-BEGIN=re.compile(r'^(?:пожалуйста\W+)?(?:включайся|включись|включай диалог|включи диалог|начни диалог|давай поговорим)\b[\W_]*',re.I)
+LEAD=r'(?:(?:ну|а|да|давай|пожалуйста|теперь|ты|уже|ка|эй)[\W_]+){0,4}'
+BEGIN=re.compile(r'^'+LEAD+r'(?:в[\s-]*ключай[\s-]*с[яь]|включись|включаемся|'
+                 r'(?:включай|включи|начни|запусти)(?: режим)? (?:диалога?|разговора?)|'
+                 r'давай поговорим|поговорим с тобой)\b(?:-ка\b)?[\W_]*',re.I)
 SHORT=re.compile(r'^(?:(?:включи|включай|давай|только|режим)\W+)?кратк(?:ие|их)\s+свод(?:ки|ок)\b[\W_]*',re.I)
+LINK=re.compile(r'^(?:(?:пожалуйста|и|уже|ка)\b[\W_]*){0,3}',re.I)
+
+
+def _after_begin(tail):
+    match=BEGIN.match(tail)
+    if not match:
+        return None
+    rest=tail[match.end():]
+    return LINK.sub('',rest)
 
 
 def mode_command(text):
@@ -32,8 +44,9 @@ def mode_command(text):
         return ''
     words=' '.join(re.findall('[а-яa-z]+',tail.lower().replace('ё','е')))
     words=words.removeprefix('пожалуйста ').removesuffix(' пожалуйста')
-    if BEGIN.match(tail):
-        return 'briefs' if SHORT.match(BEGIN.sub('',tail)) else 'start'
+    rest=_after_begin(tail)
+    if rest is not None:
+        return 'briefs' if SHORT.match(rest) else 'start'
     if SHORT.match(tail):
         return 'briefs'
     if words in ('верни диалог','обычный режим','обычный диалог','вернись к диалогу','выключи сводки','отключи сводки','без сводок'):
@@ -44,8 +57,32 @@ def mode_command(text):
 
 
 def after_start(text):
-    tail=BEGIN.sub('',split_name(text) or '')
-    return SHORT.sub('',tail).strip()
+    tail=split_name(text) or ''
+    rest=_after_begin(tail)
+    return LINK.sub('',SHORT.sub('',tail if rest is None else rest)).strip()
+
+
+def detect_control(text,hint='',session=False):
+    """Whisper supplies the actual request. A second recognition can only recover controls."""
+    action=mode_command(text)
+    if action:
+        return action,after_start(text) if action in ('start','briefs') else ''
+    if session and split_name(text) is None and mode_command('Джарвис '+text)=='normal':
+        return 'normal',''
+    if not session and hint:
+        # A pause can split the name from the rest of the same captured utterance.
+        if split_name(text) is None and split_name(hint) is not None:
+            recovered='Джарвис '+text
+            action=mode_command(recovered)
+            if action in ('start','briefs'):
+                return action,after_start(recovered)
+        if mode_command(hint)=='start' and not after_start(hint):
+            tail=split_name(text)
+            # Do not let a conflicting command, negation or question trigger the microphone.
+            if not text or tail=='' or (tail is not None and
+                    re.fullmatch(LEAD+r'(?:включа[йеию]\w*|включи|ключайся|включай ся)[\W_]*',tail,re.I)):
+                return 'start',''
+    return '',''
 
 
 class SpeechGate:
@@ -144,6 +181,7 @@ class Detector:
         self.vad=SpeechGate()
         self.rec=vosk.KaldiRecognizer(acoustic,16000)
         self.pre=deque(maxlen=65)
+        self.last_hint=''
         self.clear()
 
     def clear(self):
@@ -151,6 +189,7 @@ class Detector:
         self.vad.clear()
         self.pre.clear()
         self.active=None
+        self.parts=[]
         self.hits=self.ticks=self.silence=self.elapsed=self.voiced=0
 
     def feed(self, pcm):
@@ -168,6 +207,8 @@ class Detector:
             if split_name(hyp) is not None:
                 self.hits+=1
                 if self.hits>=2 or final:
+                    if final:
+                        self.parts.append(hyp)
                     self.active=list(self.pre)
                     for frame in self.active:
                         self.vad.speech(frame)
@@ -177,6 +218,8 @@ class Detector:
                 self.hits=0
             return None
         self.active.append(pcm)
+        if self.rec.AcceptWaveform(pcm):
+            self.parts.append(json.loads(self.rec.Result()).get('text',''))
         self.elapsed+=1
         if self.vad.speech(pcm):
             self.silence=0
@@ -184,6 +227,13 @@ class Detector:
         else:
             self.silence+=1
         if self.elapsed>=1500 or self.silence>=(48 if self.voiced>=6 else 110):
+            if self.elapsed<1500 and self.silence<150:
+                partial=json.loads(self.rec.PartialResult()).get('partial','')
+                if split_name(' '.join(self.parts+[partial]).strip())=='':
+                    # A name alone gives the speaker 4.5 seconds to continue.
+                    return None
+            self.parts.append(json.loads(self.rec.FinalResult()).get('text',''))
+            self.last_hint=' '.join(s for s in self.parts if s).strip()
             raw=b''.join(self.active)
             self.clear()
             return np.frombuffer(raw,'<i2').astype('float32')/32768
@@ -312,6 +362,7 @@ class WakeInput:
                         elif talking:
                             if self.owner is None or not self.owner.accepts(result,16000):
                                 self.continuing=False
+                                self.notify(self,'unmatched',tag)
                                 continue
                             self.blocked=True
                             self.continuing=False
@@ -321,7 +372,7 @@ class WakeInput:
                             self.notify(self,'heard',tag)
                         else:
                             self.blocked=True
-                            self.notify(self,'end',(tag,result))
+                            self.notify(self,'end',(tag,result,detector.last_hint))
                             break
         except Exception as exc:
             self.online=False

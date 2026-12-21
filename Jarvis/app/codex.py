@@ -174,6 +174,46 @@ def brief(text):
     return first+(' '+second if second and len(first)+len(second)<212 else '')
 
 
+_CHAT_REQUEST=re.compile(
+    r'(?:(?:ну|а|и|теперь|давай|пожалуйста|можешь|можно|хочу|нужно|надо|мне|нам) ){0,5}'
+    r'(?:(?:выбери|выбрать|выбираю|открой|открыть|подключи|подключись|подключиться|включи|'
+    r'переключись|переключи|переключиться|переключимся|перейди|перейти|перейдем|перейдет|переходи|зайди|зайти|вернись) )?'
+    r'(?:(?:меня|нас|пожалуйста) ){0,2}(?:(?:в|на|к) )?(?:(?:этот|текущий|наш|мой) )?'
+    r'(?:чат|чату|чате|chat)(?: (.+))?')
+_MISHEARD_CHAT=re.compile(
+    r'(?:(?:давай|и|теперь|пожалуйста) ){0,2}(?:перейти|перейди|перейдем|перейдет|переходи|переключись) '
+    r'(?:в|на) (?:счет|чад|чет|чят) (.+)')
+
+
+def chat_request(text):
+    """Return None for ordinary speech, '' for a command missing its destination."""
+    n=tidy(text).removesuffix(' пожалуйста')
+    if n in ('выбери этот чат','подключи этот чат','выбери текущий чат','переключись на этот чат',
+             'перейди в этот чат','перейти в этот чат','перейди в текущий чат'):
+        return 'этот'
+    match=_CHAT_REQUEST.fullmatch(n)
+    if match is None:
+        # A misheard "чат" needs both an explicit navigation verb and a multiword title.
+        near=_MISHEARD_CHAT.fullmatch(n)
+        if not near:
+            return None
+        return near[1] if len(spoken_title(near[1]).split())>=2 else ''
+    return (match[1] or '').removeprefix('под названием ').removeprefix('с названием ')
+
+
+_TITLE_WORDS={form:base for base,forms in (
+    ('карта','карта карты карту карте карт картам картой картах'),
+    ('баланс','баланс баланса балансу балансе балансом'),
+    ('тест','тест теста тесты тестов тесту тесте тестам тестом'),
+    ('анимация','анимация анимации анимацию анимаций')
+) for form in forms.split()}
+
+
+def spoken_title(text):
+    # Keep word order, numbers and all meaningful tokens. Never guess a target by distance.
+    return ' '.join(_TITLE_WORDS.get(w,w) for w in tidy(text).split() if w!='и')
+
+
 class Chats:
     def __init__(self,client):
         self.api=client
@@ -208,7 +248,10 @@ class Chats:
             return ''
         pairs=[(t['id'],tidy(t['name'])) for t in self.items]
         exact=[i for i,n in pairs if n==q]
-        matches=exact or [i for i,n in pairs if ' '+q+' ' in ' '+n+' ']
+        words=spoken_title(q)
+        if not words:
+            return ''
+        matches=exact or [i for i,n in pairs if ' '+words+' ' in ' '+spoken_title(n)+' ']
         return matches[0] if len(matches)==1 else ''
 
     def select(self,key):
@@ -242,13 +285,13 @@ class Chats:
         if n in ('выйди из чата','отключи чат','локальный режим','перейди в локальный режим'):
             self.select('')
             return Reply('Локальный режим. Передача в чаты отключена.',False)
-        if n in ('выбери этот чат','подключи этот чат','выбери текущий чат','переключись на этот чат'):
-            n='чат этот'
-        choose=re.fullmatch(r'(?:(?:выбери|открой|подключи|выбираю|включи|переключись на|перейди в|подключись к|переключи на|давай в) )?(?:чат|чату) (.+)',n)
-        if choose:
-            key=self.choose(choose[1])
+        query=chat_request(text)
+        if query is not None:
+            key=self.choose(query)
             if not key:
-                return Reply('Название неоднозначно или чат не найден. Выбери его в окне Jarvis.',False)
+                return Reply('Не удалось однозначно выбрать чат. Уточни название или выбери чат в окне Jarvis.',False)
+            if not valid():
+                return Reply('Выбор чата отменён.',False)
             self.select(key)
             return Reply('Выбран чат «'+self.find(key)['name']+'».',False)
         if n in ('какой чат','в каком мы чате','какой чат выбран'):
