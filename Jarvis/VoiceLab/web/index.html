@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="ru"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>VoiceLab · Студия голоса</title>
+<link rel="icon" href="/ui/icon.svg"><link rel="stylesheet" href="/ui/lab.css"></head>
+<body>
+<header><div class="top bound">
+<div class="logo"><img alt="" src="/ui/icon.svg">VoiceLab</div>
+<nav id="tabs"><button class="active" data-page="voices" data-i="grid">Голоса</button><button data-page="fav" data-i="heart">Избранное <em id="fcount"></em></button><button data-page="vs" data-i="vs">Сравнение <em id="vcount"></em></button><button data-page="history" data-i="history">Записи</button></nav>
+<div class="status"><i></i><span>Локально</span></div>
+</div></header>
+<main class="bound">
+<section id="library">
+<div class="title"><h1 id="pageTitle">Библиотека голосов</h1><button class="outline" id="add" data-i="plus">Свой голос</button></div>
+<div class="filters" id="filters"><label class="search"><span data-i="search"></span><input id="query" placeholder="Поиск по имени или тембру" aria-label="Поиск по голосам"></label>
+<select id="model" aria-label="Нейросеть"><option value="">Все модели</option></select></div>
+<div id="chips"><button data-filter="all">Все</button><button class="active" data-filter="radio">Дикторские</button><button data-filter="f">Женские</button><button data-filter="m">Мужские</button><button data-filter="own">Мои</button></div>
+<div id="comparison" hidden><button class="primary" data-i="play" id="sequence">Слушать подряд</button><button id="emptyVs">Очистить</button></div>
+<div class="sub"><span id="results"></span><a href="/ui/licenses.html" target="_blank" rel="noopener">Модели и лицензии ↗</a></div>
+<div id="cards"></div>
+</section>
+<aside id="studio">
+<div class="head"><div class="eyebrow"><span data-i="sliders"></span> Студия</div><button id="reset" title="Сбросить настройки" data-i="reset">Сбросить</button></div>
+<div id="hero"><svg id="art" viewBox="0 0 440 150" preserveAspectRatio="none" aria-hidden="true"></svg><div class="cover"><h2 id="who"></h2><span id="detail"></span></div><button id="playSelected" class="round" title="Слушать образец"></button></div>
+<div class="line"><label for="engine">Нейросеть</label><select id="engine"></select></div>
+<div class="caption"><label for="words">Текст для озвучки</label><button id="example">Вернуть пример</button></div>
+<div class="textbox"><textarea id="words" maxlength="500" rows="4" spellcheck="false"></textarea><span id="length"></span></div>
+<div id="sliders"></div>
+<div id="hint"></div>
+<button id="synthesize" class="primary" data-i="waves">Озвучить текст</button>
+<div id="outcome" role="status"></div><div class="gpu"><span data-i="cpu"></span><span id="gpu">Модели выгружаются через 90 с</span><button id="unload" hidden>Выгрузить</button></div>
+</aside>
+</main>
+<footer><div class="bound player"><div id="track"></div><div class="transport"><button title="Предыдущий" data-i="prev" id="prev"></button><button class="round" id="toggle" title="Воспроизвести"></button><button title="Следующий" data-i="next" id="next"></button></div>
+<span id="elapsed">0:00</span><button id="scrub" aria-label="Перемотка"></button><span id="duration"></span>
+<div class="actions"><button id="pin" title="Добавить в сравнение" data-i="vs"></button><a id="save" title="Скачать WAV" data-i="down" download></a></div></div></footer>
+<audio id="sound" preload="metadata"></audio>
+<dialog id="dialog"><form id="upload"><div class="title"><h2>Свой голос</h2><button id="close" type="button" data-i="x" title="Закрыть"></button></div><p>Загрузите 3–20 секунд чистой речи без музыки. Используйте свой голос или запись, на которую у вас есть разрешение. Файл останется на компьютере.</p>
+<label>Имя<input name="name" maxlength="36" placeholder="Например, Наташа" required></label>
+<label>Голос<select name="sex"><option value="f">Женский</option><option value="m">Мужской</option></select></label>
+<label>Запись до 24 МБ<input type="file" name="file" accept="audio/*" required></label>
+<label>Что произносится на записи<textarea name="transcript" rows="3" maxlength="400" placeholder="Можно оставить пустым. Whisper распознает запись локально."></textarea></label>
+<button class="primary" id="submitUpload">Добавить в библиотеку</button><p id="uploadInfo"></p></form></dialog>
+<div id="toast" role="status" hidden></div><script src="/ui/lab.js"></script></body></html>
