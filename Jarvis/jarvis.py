@@ -8,7 +8,7 @@ import json
 import threading
 import winsound
 from pathlib import Path
-from contextlib import suppress
+from contextlib import suppress,nullcontext
 
 from PySide6.QtCore import Qt, QObject, Signal, QTimer, Slot
 from PySide6.QtWidgets import QApplication,QSystemTrayIcon,QMenu,QMessageBox
@@ -19,8 +19,8 @@ from app.bridge import Lab
 from app.dialogue import Dialogue
 from app.capture import Capture,microphones
 from app.windows import Selector,MouseHook,CtrlSpace,context,u
-from app.wake import WakeInput,split_name,detect_control,mode_command
-from app.codex import Codex,Chats,ChatError,chat_request
+from app.wake import WakeInput,split_name,detect_control,mode_command,quick_control,is_ping
+from app.codex import Codex,Chats,ChatError,chat_request,explicit_message
 from app.speaker import Speaker
 from app.enroll import Enrollment
 from app.ui import STYLE,Panel,Indicator,icon
@@ -34,6 +34,7 @@ def event(name):
 
 
 class Assistant(QObject):
+    heard=Signal(int,str)
     session_change=Signal(int,str,str)
     destinations=Signal()
     summary=Signal(str,str,str)
@@ -65,6 +66,7 @@ class Assistant(QObject):
         self.chats=Chats(Codex())
         self.summary_job=None
         self.last_query=''
+        self.last_heard=''
         self.fragment=''
         self.input_silent=False
         self.last_text=''
@@ -73,6 +75,7 @@ class Assistant(QObject):
         self.file=None
         self.hook_ok=False
         self.tasks=[]
+        self.engines_ready=False
         try:
             config=json.loads(CONF.read_text('utf8'))
         except (ValueError,OSError):
@@ -122,6 +125,7 @@ class Assistant(QObject):
         self.key.connect(self.side,Qt.QueuedConnection)
         self.hooked.connect(self.hook_status,Qt.QueuedConnection)
         self.display.connect(self.show_state)
+        self.heard.connect(self.show_heard)
         self.release.connect(self.captured)
         self.error.connect(self.fail)
         self.play.connect(self.output)
@@ -177,6 +181,8 @@ class Assistant(QObject):
         self.panel.briefs.setChecked(self.chats.briefs)
         self.panel.briefs.blockSignals(False)
         self.panel.briefs.setEnabled(bool(self.chats.current or self.chats.home))
+        if self.engines_ready:
+            self.panel.ready.setText('●  Готов  ·  чат Codex' if self.chats.current else '●  Готов  ·  локально')
 
     def choose_chat(self):
         if self.active:
@@ -274,6 +280,15 @@ class Assistant(QObject):
             p.hint.setText('Говори без имени. Для выхода скажи «Джарвис, стоп» или «Джарвис, отключайся».')
         elif self.wake_requested:
             p.hint.setText('«Джарвис» и вопрос — один ответ. «Джарвис, включайся» — разговор без повторения имени.')
+        if self.last_heard:
+            p.hint.setText('Распознано  ·  '+self.last_heard[:93]+('…' if len(self.last_heard)>93 else ''))
+            p.hint.setToolTip(self.last_heard)
+
+    @Slot(int,str)
+    def show_heard(self,token,text):
+        if self.id==token and text:
+            self.last_heard=text
+            self.show_mode()
 
     def enroll(self):
         if self.enrolling:
@@ -431,7 +446,8 @@ class Assistant(QObject):
             self.begin(woken=True)
             self.fragment=extra
             self.t0=time.monotonic()
-            self.run(self.id,info[1],16000,'',True)
+            self.hud.display('Диалог включён','Распознаю…')
+            self.run(self.id,info[1],16000,'',True,info[2])
         elif stage=='heard' and info==sender.generation and not self.active:
             event('wake detected')
             self.begin(woken=True)
@@ -470,7 +486,8 @@ class Assistant(QObject):
             self.ready.emit(', '.join(errors))
 
     def models_ready(self, errors):
-        self.panel.ready.setText('Ошибка · '+errors if errors else '●  Готов  ·  локально')
+        self.engines_ready=not errors and self.hook_ok and bool(self.lab.server)
+        self.panel.ready.setText('Ошибка · '+errors if errors else '●  Готов  ·  чат Codex' if self.chats.current else '●  Готов  ·  локально')
         if not self.hook_ok:
             self.panel.ready.setText('Не подключена мышь')
         if not self.lab.server:
@@ -597,8 +614,8 @@ class Assistant(QObject):
             return not self.closed and token==self.id
         stage='Распознавание'
         reply=None
-        file=RUN/f'answer-{os.getpid()}-{token}.wav'
-        with self.line:
+        fast=woken and x is not None and quick_control(hint,session)
+        with nullcontext() if fast else self.line:
             if not valid():
                 return
             try:
@@ -606,7 +623,9 @@ class Assistant(QObject):
                     if (session or (woken and (self.owner.ready or self.owner.invalid))) and not self.owner.accepts(x,rate):
                         self.rejected.emit(token)
                         return
-                    text=self.recognizer.decode(x,rate)
+                    text=hint if fast else self.recognizer.decode(x,rate)
+                    event(f'ASR {"command" if fast else "dictation"} {time.monotonic()-t0:.2f}s')
+                    self.heard.emit(token,text)
                 if not valid():
                     return
                 action,tail=detect_control(text,hint,session)
@@ -625,10 +644,6 @@ class Assistant(QObject):
                     self.error.emit(token,'Не разобрал обращение. Повтори «Джарвис» или зажми Ctrl + Пробел.')
                     return
                 if command is not None:
-                    if not command and woken and not session:
-                        event('name only')
-                        self.play.emit(token,text,'Слышу имя. Скажи «Джарвис, включайся» для диалога.','',0.)
-                        return
                     text=command or 'Ты на связи?'
                 if woken and not session:
                     event('wake phrase confirmed')
@@ -637,23 +652,31 @@ class Assistant(QObject):
                 if not text:
                     self.error.emit(token,'Не расслышал. Проверь микрофон и повтори фразу.')
                     return
+                if is_ping(text):
+                    start=LAB/'selection'/('vadim-start.wav' if voice=='Вадим' else 'elena-start.wav')
+                    audible=mode!='Тихо' and start.is_file() and not self.lab.snapshot().get('playing')
+                    event(f'connection check {time.monotonic()-t0:.2f}s')
+                    self.play.emit(token,text,'Да, я слушаю.',str(start) if audible else '',1.08 if voice=='Вадим' else 1.18)
+                    return
                 switching=chat_request(text) is not None
-                if self.fragment and session and not switching:
+                direct=explicit_message(text) is not None
+                if self.fragment and session and not switching and not direct and command is None:
                     history=self.dialogue.windows.get('conversation',([],0))[0]
                     if len(history)>=2 and history[-2]['content']==self.fragment:
                         del history[-2:]
                     text=self.fragment+' '+text
                     self.fragment=''
-                self.last_query='' if switching else text
+                self.last_query='' if switching or direct else text
                 stage='Диалог'
                 self.display.emit(token,'Думаю','',text)
                 self.dialogue.voice=voice
-                if woken and not self.owner.ready and self.chats.current:
+                if woken and not self.owner.ready and (self.chats.current or direct):
                     raise ChatError('Для голосовой отправки в чат настрой свой голос.')
-                while session and self.wake and self.wake.continuing and valid():
+                while not switching and session and self.wake and self.wake.continuing and valid():
                     time.sleep(.04)
                 if not valid():
                     return
+                route_time=time.monotonic()
                 previous=self.chats.current
                 reply=self.chats.handle(text,valid)
                 if switching:
@@ -661,31 +684,46 @@ class Assistant(QObject):
                 if previous!=self.chats.current or switching:
                     self.destinations.emit()
                 if reply is None:
+                    event('local dialogue')
                     reply=self.dialogue.turn(text,ctx,snap,mode,valid,session=session)
-                elif mode=='Тихо':
-                    reply.say=False
+                else:
+                    event('chat command'+(' delivered' if reply.text.startswith(('В очереди Codex','Передано в Codex')) else ''))
+                    if mode=='Тихо':
+                        reply.say=False
                 if not valid():
                     return
+                self.last_query=''
+                event(f'text ready {time.monotonic()-route_time:.2f}s')
                 if not reply.say:
                     self.play.emit(token,text,reply.text,'',0.)
                     event('text-only response')
                     return
-                self.display.emit(token,voice,reply.text,text)
-                stage='Озвучка'
-                info=self.speech.render(reply.text,file,voice)
-                if valid() and not (snap and self.lab.snapshot().get('playing')):
-                    self.play.emit(token,text,reply.text,str(file),float(info['duration']))
-                    event(f'audio ready {voice} {time.monotonic()-t0:.2f}s')
-                else:
-                    file.unlink(missing_ok=True)
-                    if valid():
-                        self.play.emit(token,text,reply.text,'',0.)
+                self.display.emit(token,voice+'  ·  Озвучиваю…',reply.text,text)
+                self.tasks.append(task(self.render_answer,token,text,reply.text,voice,t0))
             except ChatError as exc:
                 self.error.emit(token,str(exc))
             except Exception as exc:
                 event(stage+' error '+type(exc).__name__)
-                self.error.emit(token,(reply.text+'\n' if reply else '')+stage+' сейчас недоступна.' if stage=='Озвучка'
-                                else stage+' сейчас недоступен. Повтори попытку.' if stage=='Диалог' else 'Не удалось распознать речь.')
+                self.error.emit(token,'Диалог сейчас недоступен. Повтори попытку.' if stage=='Диалог' else 'Не удалось распознать речь.')
+
+    def render_answer(self,token,query,answer,voice,t0):
+        path=RUN/f'answer-{os.getpid()}-{token}.wav'
+        started=time.monotonic()
+        try:
+            with self.speech.lock:
+                if self.closed or token!=self.id:
+                    return
+                info=self.speech.render(answer,path,voice)
+            event(f'TTS {voice} {time.monotonic()-started:.2f}s total {time.monotonic()-t0:.2f}s')
+            if self.closed or token!=self.id or self.lab.snapshot().get('playing'):
+                path.unlink(missing_ok=True)
+                if not self.closed and token==self.id:
+                    self.play.emit(token,query,answer,'',0.)
+                return
+            self.play.emit(token,query,answer,str(path),float(info['duration']))
+        except Exception as exc:
+            event('TTS error '+type(exc).__name__)
+            self.error.emit(token,answer+'\nОзвучка сейчас недоступна.')
 
     @Slot(int,str,str,str)
     def show_state(self,token,stage,detail,query):

@@ -178,7 +178,7 @@ _CHAT_REQUEST=re.compile(
     r'(?:(?:ну|а|и|теперь|давай|пожалуйста|можешь|можно|хочу|нужно|надо|мне|нам) ){0,5}'
     r'(?:(?:выбери|выбрать|выбираю|открой|открыть|подключи|подключись|подключиться|включи|'
     r'переключись|переключи|переключиться|переключимся|перейди|перейти|перейдем|перейдет|переходи|зайди|зайти|вернись) )?'
-    r'(?:(?:меня|нас|пожалуйста) ){0,2}(?:(?:в|на|к) )?(?:(?:этот|текущий|наш|мой) )?'
+    r'(?:(?:меня|нас|пожалуйста) ){0,2}(?:(?:в|на|к) )?(?:(?:этот|текущий|наш|мой|твой|свой|этот самый) )?'
     r'(?:чат|чату|чате|chat)(?: (.+))?')
 _MISHEARD_CHAT=re.compile(
     r'(?:(?:давай|и|теперь|пожалуйста) ){0,2}(?:перейти|перейди|перейдем|перейдет|переходи|переключись) '
@@ -188,9 +188,6 @@ _MISHEARD_CHAT=re.compile(
 def chat_request(text):
     """Return None for ordinary speech, '' for a command missing its destination."""
     n=tidy(text).removesuffix(' пожалуйста')
-    if n in ('выбери этот чат','подключи этот чат','выбери текущий чат','переключись на этот чат',
-             'перейди в этот чат','перейти в этот чат','перейди в текущий чат'):
-        return 'этот'
     match=_CHAT_REQUEST.fullmatch(n)
     if match is None:
         # A misheard "чат" needs both an explicit navigation verb and a multiword title.
@@ -198,7 +195,28 @@ def chat_request(text):
         if not near:
             return None
         return near[1] if len(spoken_title(near[1]).split())>=2 else ''
+    if not match[1] and re.search(r'\b(?:этот|текущий|твой|свой|наш|этот самый) (?:чат|chat)$',n):
+        return 'этот'
     return (match[1] or '').removeprefix('под названием ').removeprefix('с названием ')
+
+
+_WRITE=r'^(?:(?:пожалуйста|теперь|и|просто)[,\s]+){0,2}(?:передай|напиши|отправь)[,:\s]+'
+_TO_CHAT=re.compile(_WRITE+r'(?:в\s+)?(?:(этот|текущий|выбранный|твой|свой|наш|этом|текущем|твоем|твоём|нашем|своем|своём)\s+)?чат(?:е)?[,:.!?\s—-]+(.+)',re.I)
+_AT_END=re.compile(_WRITE+r'(.+?)\s+в\s+(этом|этот|текущем|текущий|твоем|твоём|твой|нашем|наш|своём|своем|свой|выбранном|выбранный)\s+чат(?:е)?[.!?…\s]*$',re.I)
+
+
+def explicit_message(text):
+    """Only an imperative with an explicit chat destination is a one-off send."""
+    match=_TO_CHAT.fullmatch(text.strip())
+    if match:
+        which,body=match.groups()
+    else:
+        match=_AT_END.fullmatch(text.strip())
+        if not match:
+            return None
+        body,which=match.groups()
+    home=bool(which and not tidy(which).startswith('выбран'))
+    return home,body.strip()
 
 
 _TITLE_WORDS={form:base for base,forms in (
@@ -309,12 +327,12 @@ class Chats:
                 self.last_id=stamp
             return Reply(brief(body) if summary else clean(body)[:560])
         target=self.current
-        explicit=re.match(r'^(?:передай|напиши|отправь)\s+(?:в\s+)?(?:(этот|текущий|выбранный)\s+)?чат[,:.!?\s—-]+(.+)',text,re.I)
+        explicit=explicit_message(text)
         if explicit:
-            if explicit[1] and tidy(explicit[1]) in ('этот','текущий'):
+            home,text=explicit
+            if home:
                 target=self.home
-            text=explicit[2].strip()
-            if not target:
+            if not target or not text:
                 return Reply('Чат не выбран. Сообщение не отправлено.',False)
         if not target:
             return None

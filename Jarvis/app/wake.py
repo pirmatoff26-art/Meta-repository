@@ -19,7 +19,27 @@ def split_name(text):
     match=NAME.match(text)
     if not match:
         return None
-    return text[match.end():].strip()
+    tail=text[match.end():].strip()
+    while (again:=NAME.match(tail)):
+        tail=tail[again.end():].strip()
+    return tail
+
+
+def is_ping(text):
+    words=' '.join(re.findall('[а-яa-z]+',text.lower().replace('ё','е')))
+    return bool(re.fullmatch(r'(?:алло |ну |ты |меня |как )*(?:на связи|слышишь(?: меня)?|слышно(?: меня)?|здесь|тут|проверка связи)',words))
+
+
+def quick_control(hint,session):
+    """Use local acoustic recognition only for short controls, never for dictation."""
+    tail=split_name(hint)
+    if not hint or (tail is None and not session):
+        return False
+    command=tail if tail is not None else hint
+    action=mode_command(hint)
+    if action=='stop' or (action=='start' and not after_start(hint)):
+        return True
+    return is_ping(command) or (session and command=='')
 
 
 LEAD=r'(?:(?:ну|а|да|давай|пожалуйста|теперь|ты|уже|ка|эй)[\W_]+){0,4}'
@@ -116,12 +136,20 @@ class SpeechGate:
 
 class ConversationTurn:
     """Split continuous conversation at pauses. Never run dialogue on unverified turns."""
-    def __init__(self):
+    def __init__(self,acoustic=None):
         self.vad=SpeechGate()
+        self.rec=None
+        self.last_hint=''
+        if acoustic is not None:
+            import vosk
+            self.rec=vosk.KaldiRecognizer(acoustic,16000)
         self.clear()
 
     def clear(self):
         self.vad.clear()
+        if self.rec:
+            self.rec.Reset()
+        self.parts=[]
         self.pre=deque(maxlen=13)
         self.votes=deque(maxlen=7)
         self.blocks=None
@@ -134,10 +162,21 @@ class ConversationTurn:
             self.votes.append(voice)
             if sum(self.votes)>=5:
                 self.blocks=list(self.pre)
+                if self.rec:
+                    self.rec.AcceptWaveform(b''.join(self.blocks))
             return None
         self.blocks.append(pcm)
+        if self.rec and self.rec.AcceptWaveform(pcm):
+            self.parts.append(json.loads(self.rec.Result()).get('text',''))
         self.quiet=0 if voice else self.quiet+1
+        if self.rec and self.quiet==27:
+            partial=json.loads(self.rec.PartialResult()).get('partial','')
+            if quick_control(' '.join(self.parts+[partial]).strip(),True):
+                self.quiet=49
         if self.quiet>=49 or len(self.blocks)>=1600:
+            if self.rec:
+                self.parts.append(json.loads(self.rec.FinalResult()).get('text',''))
+                self.last_hint=' '.join(s for s in self.parts if s).strip()
             raw=b''.join(self.blocks)
             self.clear()
             return np.frombuffer(raw,'<i2').astype('float32')/32768
@@ -312,7 +351,7 @@ class WakeInput:
             _,index,rate,channels=self.device
             acoustic=model()
             detector=Detector(acoustic)
-            turn=ConversationTurn()
+            turn=ConversationTurn(acoustic)
             interrupt=Interrupt(acoustic)
             resampler=soxr.ResampleStream(rate,16000,1,dtype='float32')
             epoch=self.generation
@@ -366,7 +405,7 @@ class WakeInput:
                                 continue
                             self.blocked=True
                             self.continuing=False
-                            self.notify(self,'turn',(tag,result))
+                            self.notify(self,'turn',(tag,result,turn.last_hint))
                             break
                         elif isinstance(result,str):
                             self.notify(self,'heard',tag)

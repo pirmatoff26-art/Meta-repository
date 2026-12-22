@@ -3,8 +3,8 @@ from unittest.mock import Mock,patch
 from tempfile import TemporaryDirectory
 import numpy as np
 from pathlib import Path
-from app.wake import mode_command,after_start,ConversationTurn,detect_control
-from app.codex import Chats,brief,ChatError,chat_request
+from app.wake import mode_command,after_start,ConversationTurn,detect_control,quick_control,split_name,is_ping
+from app.codex import Chats,brief,ChatError,chat_request,explicit_message
 from app.dialogue import Dialogue
 from app.speaker import Speaker
 
@@ -49,6 +49,18 @@ class ModeTests(TestCase):
         bot.voice='Елена'
         reply=bot.turn('Как зовут моего кота?',{'app':'Второе'},{},session=True)
         self.assertIn('Персик',reply.text)
+
+    def test_repeated_name_and_connection(self):
+        phrase='Джарвис. Джарвис, Джарвис! Ты на связи?'
+        self.assertEqual(split_name(phrase),'Ты на связи?')
+        self.assertTrue(is_ping(split_name(phrase)))
+        self.assertTrue(quick_control(phrase,True))
+        self.assertTrue(quick_control('джарвис джарвис',True))
+        self.assertTrue(quick_control('джарвис включайся',False))
+        self.assertFalse(quick_control('Ты на связи?',False))
+        self.assertFalse(quick_control('Джарвис, включайся и перейди в твой чат',False))
+        self.assertFalse(quick_control('Джарвис, напиши в этот чат я на связи',True))
+        self.assertFalse(quick_control('Джарвис, ты на связи с другом?',True))
 
     def test_phrase_boundary(self):
         turn=ConversationTurn()
@@ -103,6 +115,29 @@ class BridgeTests(TestCase):
         self.chats.items.append(dict(id='c',name='Другие анимации',folder='D'))
         self.chats.handle('Выбери чат анимации',lambda:True)
         self.assertFalse(self.chats.current)
+        self.api.deliver.assert_not_called()
+
+    def test_home_aliases_and_explicit_message(self):
+        for phrase in ('Перейти в твой чат', 'Перейди в свой чат.', 'Переключись на наш чат',
+                       'Давай перейдём в этот чат', 'Перейди в текущий чат', 'Открой твой чат'):
+            self.chats.select('a')
+            self.chats.handle(phrase,lambda:True)
+            self.assertEqual(self.chats.current,'b',phrase)
+        self.api.deliver.assert_not_called()
+        self.chats.select('')
+        self.chats.handle('Напиши, что ты меня услышишь в этом чате.',lambda:True)
+        self.api.deliver.assert_called_once_with('b','что ты меня услышишь')
+        self.api.deliver.reset_mock()
+        self.chats.handle('Напиши в твоём чате: проверка связи',lambda:True)
+        self.api.deliver.assert_called_once_with('b','проверка связи')
+        self.assertFalse(self.chats.current)
+        self.assertIsNone(explicit_message('Я сказал напиши, что ты меня услышишь в этом чате'))
+        self.assertIsNone(explicit_message('Что ты видишь в этом чате?'))
+        self.assertIsNone(explicit_message('Не пиши ничего в этот чат'))
+        self.chats.home=''
+        self.chats.select('a')
+        self.api.deliver.reset_mock()
+        self.chats.handle('Отправь тест в этот чат',lambda:True)
         self.api.deliver.assert_not_called()
 
     def test_switch_by_spoken_title(self):

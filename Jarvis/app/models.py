@@ -229,7 +229,7 @@ class Speech:
     def render(self, text, file, voice='Елена'):
         with self.lock:
             self.warm()
-            msg = dict(id='elena', text=spoken(text), path=str(file), speed=1., pitch=0, seed=84, pauses=.60, end_margin=.46,
+            msg = dict(id='elena', text=spoken(text), path=str(file), speed=1., pitch=0, seed=84, pauses=.60, end_margin=.46, nfe_step=16,
                        reftext='Я тут немного подумала над нашей игрой. Кажется, у меня появилась интересная идея. Хочешь, расскажу?')
             if voice == 'Вадим':
                 profile = json.loads((LAB/'selection/Vadim.json').read_text('utf8'))

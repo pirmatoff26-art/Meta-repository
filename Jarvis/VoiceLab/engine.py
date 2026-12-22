@@ -104,7 +104,10 @@ def synth(job):
             seconds=audio.shape[-1]/sr
             chars_per_sec=len(reftext)/seconds
             duration=max(.85,len(part)/min(15.6,max(11.4,chars_per_sec))/speed)+job.get('end_margin',0.)
-            x=next(generate((audio,sr),reftext,[t],model,vocoder,progress=None,fix_duration=seconds+duration,nfe_step=32,device=device))[0]
+            steps=job.get('nfe_step',32)
+            if steps not in (16,24,32):
+                raise ValueError('Недопустимое число шагов синтеза')
+            x=next(generate((audio,sr),reftext,[t],model,vocoder,progress=None,fix_duration=seconds+duration,nfe_step=steps,device=device))[0]
         elif kind=='chatter':
             x=model.generate(part,language_id='ru',audio_prompt_path=ref,exaggeration=emotion,cfg_weight=.38,temperature=.72).squeeze().cpu().numpy()
         elif kind=='fish':
